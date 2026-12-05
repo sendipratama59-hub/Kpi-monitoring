@@ -1,81 +1,81 @@
 import React, { useState, useMemo } from 'react';
-import { Percent, Plus, Trash2, CheckCircle2, AlertCircle, Sliders } from 'lucide-react';
+import { Percent, Plus, Trash2, AlertCircle, Sliders, X } from 'lucide-react';
 import { DiscountRule, DiscountType, MasterLcdItem } from '../types';
-import { DiscountMultiSelectDropdown } from '../DiscountMultiSelectDropdown';
+import { DiscountRuleCriteriaGrid } from '../DiscountRuleCriteriaGrid';
 import { matchesDiscountRule } from '../discountUtils';
+import {
+  PrimaryFilterField,
+  buildRuleFromSelections,
+  formatMultiTag,
+  getDiscountColumnLabel,
+  hasEmptyFilterSelection,
+  isGlobalAllRule
+} from '../discountColumnHelpers';
 
 interface TemplateDiscountConfigProps {
   discountRules: DiscountRule[];
   onChangeDiscountRules: (rules: DiscountRule[]) => void;
   availableBrandsHp: string[];
   items?: MasterLcdItem[];
+  visibleKeys?: string[];
 }
+
+const DEFAULT_PRIMARY_VALUES: Record<PrimaryFilterField, string[]> = {
+  brandHp: ['ALL'],
+  statusLcd: ['ALL'],
+  oled: ['ALL'],
+  brandLcd: ['ALL']
+};
 
 export function TemplateDiscountConfig({
   discountRules,
   onChangeDiscountRules,
   availableBrandsHp,
-  items = []
+  items = [],
+  visibleKeys
 }: TemplateDiscountConfigProps) {
   const [showAddForm, setShowAddForm] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  // Form State for new rule (Multi-select)
-  const [targetBrandLcdValues, setTargetBrandLcdValues] = useState<string[]>(['ALL']);
-  const [targetBrandHpValues, setTargetBrandHpValues] = useState<string[]>(['ALL']);
-  const [targetStatusLcdValues, setTargetStatusLcdValues] = useState<string[]>(['ALL']);
-  const [targetOledValues, setTargetOledValues] = useState<string[]>(['ALL']);
+  // Form State for new rule (all active + inactive column headers)
+  const [primaryValues, setPrimaryValues] = useState<Record<PrimaryFilterField, string[]>>(DEFAULT_PRIMARY_VALUES);
+  const [extraValues, setExtraValues] = useState<Record<string, string[]>>({});
   const [discountType, setDiscountType] = useState<DiscountType>('percentage');
   const [discountValue, setDiscountValue] = useState<number>(5);
 
-  // Unique status and OLED options extracted from data
-  const uniqueStatusLcd = useMemo(() => {
-    const set = new Set<string>();
-    items.forEach((i) => {
-      if (i.status_lcd) set.add(i.status_lcd.trim());
+  const handlePrimaryChange = (field: PrimaryFilterField, vals: string[]) => {
+    setPrimaryValues((prev) => ({ ...prev, [field]: vals }));
+  };
+
+  const handleExtraChange = (colKey: string, vals: string[]) => {
+    setExtraValues((prev) => {
+      if (vals.includes('ALL')) {
+        const next = { ...prev };
+        delete next[colKey];
+        return next;
+      }
+      return { ...prev, [colKey]: vals };
     });
-    return Array.from(set).filter(Boolean).sort();
-  }, [items]);
+  };
 
-  const uniqueOled = useMemo(() => {
-    const set = new Set<string>();
-    items.forEach((i) => {
-      if (i.oled_soft_oled) set.add(i.oled_soft_oled.trim());
-    });
-    return Array.from(set).filter(Boolean).sort();
-  }, [items]);
-
-  // Joined string representations for saving/previewing
-  const targetBrandHpStr = useMemo(() => {
-    return targetBrandHpValues.includes('ALL') || targetBrandHpValues.length === 0 ? 'ALL' : targetBrandHpValues.join(',');
-  }, [targetBrandHpValues]);
-
-  const targetStatusLcdStr = useMemo(() => {
-    return targetStatusLcdValues.includes('ALL') || targetStatusLcdValues.length === 0 ? 'ALL' : targetStatusLcdValues.join(',');
-  }, [targetStatusLcdValues]);
-
-  const targetOledStr = useMemo(() => {
-    return targetOledValues.includes('ALL') || targetOledValues.length === 0 ? 'ALL' : targetOledValues.join(',');
-  }, [targetOledValues]);
-
-  const targetBrandLcdStr = useMemo(() => {
-    return targetBrandLcdValues.includes('ALL') || targetBrandLcdValues.length === 0 ? 'ALL' : targetBrandLcdValues.join(',');
-  }, [targetBrandLcdValues]);
+  const handleResetCriteria = () => {
+    setPrimaryValues(DEFAULT_PRIMARY_VALUES);
+    setExtraValues({});
+  };
 
   // Preview match count
   const previewMatchCount = useMemo(() => {
     if (items.length === 0) return 0;
-    const mockRule: DiscountRule = {
+    const mockRule = buildRuleFromSelections({
       id: 'preview',
-      targetBrandLcd: targetBrandLcdStr,
-      targetBrandHp: targetBrandHpStr,
-      targetStatusLcd: targetStatusLcdStr,
-      targetOled: targetOledStr,
+      primaryValues,
+      extraValues,
       discountType,
       discountValue: Number(discountValue) || 0,
       isActive: true
-    };
+    });
     return items.filter((item) => matchesDiscountRule(item, mockRule)).length;
-  }, [items, targetBrandLcdStr, targetBrandHpStr, targetStatusLcdStr, targetOledStr, discountType, discountValue]);
+  }, [items, primaryValues, extraValues, discountType, discountValue]);
 
   const handleToggleRule = (id: string) => {
     onChangeDiscountRules(
@@ -89,21 +89,32 @@ export function TemplateDiscountConfig({
 
   const handleAddRule = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!discountValue || discountValue <= 0) {
-      alert('Masukkan nilai diskon yang valid.');
+    setFormError(null);
+
+    if (hasEmptyFilterSelection(primaryValues, extraValues)) {
+      setFormError('Pilih minimal 1 item pada setiap header kolom yang dipilih (jangan biarkan 0 terpilih).');
       return;
     }
 
-    const newRule: DiscountRule = {
+    const numVal = Number(discountValue);
+    if (!numVal || numVal <= 0) {
+      setFormError('Masukkan nilai diskon lebih besar dari 0.');
+      return;
+    }
+
+    if (discountType === 'percentage' && numVal > 100) {
+      setFormError('Persentase diskon tidak boleh lebih dari 100%.');
+      return;
+    }
+
+    const newRule = buildRuleFromSelections({
       id: `rule_tmpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      targetBrandLcd: targetBrandLcdStr,
-      targetBrandHp: targetBrandHpStr,
-      targetStatusLcd: targetStatusLcdStr,
-      targetOled: targetOledStr,
+      primaryValues,
+      extraValues,
       discountType,
-      discountValue: Number(discountValue),
+      discountValue: numVal,
       isActive: true
-    };
+    });
 
     onChangeDiscountRules([newRule, ...discountRules]);
     setShowAddForm(false);
@@ -125,7 +136,10 @@ export function TemplateDiscountConfig({
 
         <button
           type="button"
-          onClick={() => setShowAddForm(!showAddForm)}
+          onClick={() => {
+            setShowAddForm(!showAddForm);
+            setFormError(null);
+          }}
           className="flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-md transition-colors"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -136,6 +150,22 @@ export function TemplateDiscountConfig({
       {/* Add New Rule Form */}
       {showAddForm && (
         <form onSubmit={handleAddRule} className="p-3.5 bg-rose-50/70 border border-rose-200 rounded-xl space-y-3">
+          {formError && (
+            <div className="p-2.5 bg-white border border-rose-300 rounded-lg text-xs text-rose-700 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{formError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormError(null)}
+                className="p-0.5 text-rose-400 hover:text-rose-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-rose-900 flex items-center gap-1.5">
               <Sliders className="w-3.5 h-3.5 text-rose-600" />
@@ -143,58 +173,34 @@ export function TemplateDiscountConfig({
             </span>
             {items.length > 0 && (
               <span className="text-[11px] font-semibold text-rose-700">
-                Target: <strong>{previewMatchCount.toLocaleString()}</strong> item
+                Target:{' '}
+                <strong className={previewMatchCount === 0 ? 'text-rose-600' : 'text-indigo-700'}>
+                  {previewMatchCount.toLocaleString()}
+                </strong>{' '}
+                item
               </span>
             )}
           </div>
 
-          {/* Criteria Grid matching Gambar 1 */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {/* Brand HP */}
-            <DiscountMultiSelectDropdown
-              label="Brand HP:"
-              allOptionLabel="Semua Brand HP"
-              options={availableBrandsHp}
-              selectedValues={targetBrandHpValues}
-              onChange={setTargetBrandHpValues}
-            />
+          {/* All Active & Inactive Column Headers */}
+          <DiscountRuleCriteriaGrid
+            items={items}
+            visibleKeys={visibleKeys}
+            availableBrandsHp={availableBrandsHp}
+            primaryValues={primaryValues}
+            onPrimaryChange={handlePrimaryChange}
+            extraValues={extraValues}
+            onExtraChange={handleExtraChange}
+            onResetAll={handleResetCriteria}
+          />
 
-            {/* Status LCD */}
-            <DiscountMultiSelectDropdown
-              label="Status LCD:"
-              allOptionLabel="Semua Status"
-              options={uniqueStatusLcd}
-              selectedValues={targetStatusLcdValues}
-              onChange={setTargetStatusLcdValues}
-            />
-
-            {/* OLED / Soft OLED */}
-            <DiscountMultiSelectDropdown
-              label="OLED / Soft OLED:"
-              allOptionLabel="Semua Jenis"
-              options={uniqueOled}
-              selectedValues={targetOledValues}
-              onChange={setTargetOledValues}
-            />
-          </div>
-
-          {/* Brand LCD, Type, Value */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-            {/* Brand LCD */}
-            <DiscountMultiSelectDropdown
-              label="Brand LCD:"
-              allOptionLabel="Semua (VIVAN & XPAS)"
-              options={['VIVAN', 'XPAS']}
-              selectedValues={targetBrandLcdValues}
-              onChange={setTargetBrandLcdValues}
-            />
-
-            {/* Discount Type */}
+          {/* Type, Value & Save */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-rose-200/70">
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Tipe Diskon:</label>
               <select
                 value={discountType}
-                onChange={(e: any) => setDiscountType(e.target.value as DiscountType)}
+                onChange={(e) => setDiscountType(e.target.value as DiscountType)}
                 className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium"
               >
                 <option value="percentage">Persentase (%)</option>
@@ -203,13 +209,12 @@ export function TemplateDiscountConfig({
               </select>
             </div>
 
-            {/* Discount Value & Action */}
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Nilai Diskon:</label>
               <div className="flex gap-1.5">
                 <input
                   type="number"
-                  min="1"
+                  min="0.1"
                   step="any"
                   required
                   value={discountValue}
@@ -239,7 +244,13 @@ export function TemplateDiscountConfig({
       ) : (
         <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
           {discountRules.map((rule) => {
-            const matchCount = items.length > 0 ? items.filter((i) => matchesDiscountRule(i, rule)).length : null;
+            const matchCount =
+              items.length > 0
+                ? items.filter((i) => matchesDiscountRule(i, { ...rule, isActive: true })).length
+                : null;
+            const extraEntries = Object.entries(rule.extraColumnFilters || {}).filter(
+              ([, vals]) => vals && !vals.includes('ALL')
+            );
 
             return (
               <div
@@ -252,7 +263,6 @@ export function TemplateDiscountConfig({
               >
                 <div className="flex flex-col gap-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {/* Discount Badge */}
                     <span className="px-2 py-0.5 bg-rose-100 text-rose-700 font-black text-xs rounded-md">
                       {rule.discountType === 'percentage'
                         ? `Diskon ${rule.discountValue}%`
@@ -261,35 +271,53 @@ export function TemplateDiscountConfig({
                         : `-Rp ${rule.discountValue.toLocaleString()}/box`}
                     </span>
 
-                    {/* Brand LCD Tag */}
                     {rule.targetBrandLcd !== 'ALL' && (
-                      <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 text-[10px] font-bold rounded">
-                        Brand: {rule.targetBrandLcd}
+                      <span
+                        className="px-2 py-0.5 bg-indigo-50 text-indigo-700 text-[10px] font-bold rounded"
+                        title={rule.targetBrandLcd}
+                      >
+                        Brand: {formatMultiTag(rule.targetBrandLcd)}
                       </span>
                     )}
 
-                    {/* Target Brand HP Tag */}
                     {rule.targetBrandHp !== 'ALL' && (
-                      <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold rounded">
-                        HP: {rule.targetBrandHp}
+                      <span
+                        className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold rounded"
+                        title={rule.targetBrandHp}
+                      >
+                        HP: {formatMultiTag(rule.targetBrandHp)}
                       </span>
                     )}
 
-                    {/* Target Status Tag */}
                     {rule.targetStatusLcd && rule.targetStatusLcd !== 'ALL' && (
-                      <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold rounded">
-                        Status: {rule.targetStatusLcd}
+                      <span
+                        className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold rounded"
+                        title={rule.targetStatusLcd}
+                      >
+                        Status: {formatMultiTag(rule.targetStatusLcd)}
                       </span>
                     )}
 
-                    {/* Target OLED Tag */}
                     {rule.targetOled && rule.targetOled !== 'ALL' && (
-                      <span className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[10px] font-semibold rounded">
-                        OLED: {rule.targetOled}
+                      <span
+                        className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[10px] font-semibold rounded"
+                        title={rule.targetOled}
+                      >
+                        OLED: {formatMultiTag(rule.targetOled)}
                       </span>
                     )}
 
-                    {rule.targetBrandHp === 'ALL' && rule.targetStatusLcd === 'ALL' && rule.targetOled === 'ALL' && rule.targetBrandLcd === 'ALL' && (
+                    {extraEntries.map(([colKey, vals]) => (
+                      <span
+                        key={colKey}
+                        className="px-2 py-0.5 bg-sky-50 text-sky-700 text-[10px] font-semibold rounded border border-sky-100"
+                        title={vals.join(', ')}
+                      >
+                        {getDiscountColumnLabel(colKey)}: {formatMultiTag(vals)}
+                      </span>
+                    ))}
+
+                    {isGlobalAllRule(rule) && (
                       <span className="px-2 py-0.5 bg-amber-50 text-amber-700 text-[10px] font-bold rounded">
                         Semua Item LCD
                       </span>
@@ -299,6 +327,7 @@ export function TemplateDiscountConfig({
                   {matchCount !== null && (
                     <div className="text-[10px] text-slate-400">
                       Berlaku untuk <strong>{matchCount.toLocaleString()}</strong> item produk
+                      {!rule.isActive && ' (Nonaktif)'}
                     </div>
                   )}
                 </div>

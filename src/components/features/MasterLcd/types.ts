@@ -33,6 +33,7 @@ export interface DiscountRule {
   targetStatusLcd: string; // 'ALL' or specific e.g. 'nonupgrade', 'upgrade'
   targetOled: string; // 'ALL' or specific e.g. 'OLED', 'Soft OLED'
   targetBrandLcd: string; // 'ALL', 'VIVAN', 'XPAS'
+  extraColumnFilters?: Record<string, string[]>; // Additional header filters e.g. kode_lcd, nama_lcd, model_lcd, packing, harga_box, harga_pcs, stock, iphone_new, batrai_iphone
   discountType: DiscountType; // 'percentage' | 'nominal_pcs' | 'nominal_box'
   discountValue: number; // e.g. 5 (%) or 10000 (Rp)
   isActive: boolean;

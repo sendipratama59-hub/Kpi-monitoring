@@ -1,6 +1,8 @@
 import React from 'react';
-import { Percent, Tag, Check, Sparkles, Layers } from 'lucide-react';
+import { Percent, Tag, Layers } from 'lucide-react';
 import { DiscountRule } from './types';
+import { ruleTargetsBrand } from './discountUtils';
+import { formatMultiTag, getDiscountColumnLabel } from './discountColumnHelpers';
 
 interface ExportDiscountSelectorProps {
   discountRules: DiscountRule[];
@@ -21,10 +23,9 @@ export function ExportDiscountSelector({
   hasXpasItems,
   hasVivanItems
 }: ExportDiscountSelectorProps) {
-  // Filter active or available rules
-  const xpasRules = discountRules.filter(r => r.targetBrandLcd === 'XPAS');
-  const vivanRules = discountRules.filter(r => r.targetBrandLcd === 'VIVAN');
-  const globalRules = discountRules.filter(r => r.targetBrandLcd === 'ALL');
+  // Filter rules targeting XPAS or VIVAN (including multi-select comma-separated & ALL)
+  const xpasRules = discountRules.filter(r => ruleTargetsBrand(r, 'XPAS', true));
+  const vivanRules = discountRules.filter(r => ruleTargetsBrand(r, 'VIVAN', true));
 
   if (discountRules.length === 0) {
     return null;
@@ -38,9 +39,16 @@ export function ExportDiscountSelector({
       : `Rp ${rule.discountValue.toLocaleString()}/box`;
 
     const details: string[] = [];
-    if (rule.targetBrandHp !== 'ALL') details.push(`HP: ${rule.targetBrandHp}`);
-    if (rule.targetStatusLcd !== 'ALL') details.push(`Status: ${rule.targetStatusLcd}`);
-    if (rule.targetOled !== 'ALL') details.push(`OLED: ${rule.targetOled}`);
+    if (rule.targetBrandHp !== 'ALL') details.push(`HP: ${formatMultiTag(rule.targetBrandHp)}`);
+    if (rule.targetStatusLcd !== 'ALL') details.push(`Status: ${formatMultiTag(rule.targetStatusLcd)}`);
+    if (rule.targetOled !== 'ALL') details.push(`OLED: ${formatMultiTag(rule.targetOled)}`);
+    if (rule.extraColumnFilters) {
+      Object.entries(rule.extraColumnFilters).forEach(([colKey, vals]) => {
+        if (vals && !vals.includes('ALL')) {
+          details.push(`${getDiscountColumnLabel(colKey)}: ${formatMultiTag(vals)}`);
+        }
+      });
+    }
 
     return {
       discountBadge: `Diskon ${val}`,

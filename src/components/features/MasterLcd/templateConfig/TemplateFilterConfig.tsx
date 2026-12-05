@@ -26,6 +26,7 @@ interface TemplateFilterConfigProps {
   availableBrandsHp: string[];
   availableBrandsLcd?: string[];
   items?: MasterLcdItem[];
+  visibleKeys?: string[];
 }
 
 export function TemplateFilterConfig({
@@ -39,7 +40,8 @@ export function TemplateFilterConfig({
   onChangeColumnFilters,
   availableBrandsHp,
   availableBrandsLcd = ['ALL', 'XPAS', 'VIVAN'],
-  items = []
+  items = [],
+  visibleKeys
 }: TemplateFilterConfigProps) {
   // Column selected for custom header filtering
   const [activeHeaderColKey, setActiveHeaderColKey] = useState<string>('status_lcd');
@@ -271,9 +273,10 @@ export function TemplateFilterConfig({
               {DEFAULT_COLUMNS.map((col) => {
                 const isFiltered = columnFilters[col.key] !== undefined;
                 const count = (columnFilters[col.key] || []).length;
+                const isColActive = visibleKeys ? visibleKeys.includes(col.key) : col.defaultVisible;
                 return (
                   <option key={col.key} value={col.key}>
-                    {col.label} {isFiltered ? `✓ (${count} nilai aktif)` : ''}
+                    {col.label} [{isColActive ? 'Aktif' : 'Nonaktif'}] {isFiltered ? `✓ (${count} nilai)` : ''}
                   </option>
                 );
               })}

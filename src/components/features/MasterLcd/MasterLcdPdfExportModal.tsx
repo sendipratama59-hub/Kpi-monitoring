@@ -11,9 +11,11 @@ import {
   CheckCircle2,
   Filter,
   Package,
-  Bookmark
+  Bookmark,
+  AlertCircle
 } from 'lucide-react';
 import { MasterLcdItem, DiscountRule } from './types';
+import { ruleTargetsBrand } from './discountUtils';
 import { 
   SplitPackingMode, 
   PdfExportConfig, 
@@ -72,8 +74,8 @@ export function MasterLcdPdfExportModal({
   const effectiveRules = activeTemplateRules || discountRules;
 
   // Rules for selected brand
-  const xpasRules = useMemo(() => effectiveRules.filter(r => r.targetBrandLcd === 'XPAS' || r.targetBrandLcd === 'ALL'), [effectiveRules]);
-  const vivanRules = useMemo(() => effectiveRules.filter(r => r.targetBrandLcd === 'VIVAN' || r.targetBrandLcd === 'ALL'), [effectiveRules]);
+  const xpasRules = useMemo(() => effectiveRules.filter(r => ruleTargetsBrand(r, 'XPAS', true)), [effectiveRules]);
+  const vivanRules = useMemo(() => effectiveRules.filter(r => ruleTargetsBrand(r, 'VIVAN', true)), [effectiveRules]);
 
   // Discount selection (default to CURRENT if filtered so table discount is kept)
   const [discountChoice, setDiscountChoice] = useState<string>('CURRENT');
@@ -165,6 +167,7 @@ export function MasterLcdPdfExportModal({
   });
 
   const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Preview generated pages count based on current settings
   const previewPages = useMemo(() => {
@@ -190,8 +193,9 @@ export function MasterLcdPdfExportModal({
   };
 
   const handleExportPdf = () => {
+    setExportError(null);
     if (selectedBrands.length === 0) {
-      alert('Pilih minimal satu Brand HP untuk diekspor ke PDF.');
+      setExportError('Pilih minimal satu Brand HP untuk diekspor ke PDF.');
       return;
     }
 
@@ -201,7 +205,7 @@ export function MasterLcdPdfExportModal({
       const config: PdfExportConfig = {
         brandLcd: dataScope === 'filtered' && brandLcd === 'FILTERED' ? 'FILTERED' : brandLcd,
         discountOption: discountChoice,
-        discountRules,
+        discountRules: effectiveRules,
         splitPackingMode: splitMode,
         maxRowsPerPage,
         selectedBrands,
@@ -215,13 +219,13 @@ export function MasterLcdPdfExportModal({
       onClose();
     } catch (err: any) {
       console.error('PDF Export Error:', err);
-      alert(`Gagal membuat PDF: ${err.message}`);
+      setExportError(`Gagal membuat PDF: ${err.message}`);
     } finally {
       setIsExporting(false);
     }
   };
 
-  const relevantRules = brandLcd === 'XPAS' ? xpasRules : brandLcd === 'VIVAN' ? vivanRules : discountRules;
+  const relevantRules = brandLcd === 'XPAS' ? xpasRules : brandLcd === 'VIVAN' ? vivanRules : effectiveRules;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
@@ -254,6 +258,17 @@ export function MasterLcdPdfExportModal({
 
         {/* Content */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
+          {exportError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{exportError}</span>
+              </div>
+              <button type="button" onClick={() => setExportError(null)} className="text-rose-400 hover:text-rose-700">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* Quick Preset Template Loader */}
           {savedTemplates.length > 0 && (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">

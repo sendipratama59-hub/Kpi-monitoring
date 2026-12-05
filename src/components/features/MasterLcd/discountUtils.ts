@@ -1,45 +1,126 @@
 import { MasterLcdItem, DiscountRule } from './types';
 
 /**
+ * Checks if a discount rule's targetBrandLcd includes the requested brand (or ALL)
+ */
+export function ruleTargetsBrand(
+  rule: DiscountRule,
+  brand: 'VIVAN' | 'XPAS',
+  includeAll: boolean = true
+): boolean {
+  const raw = String(rule.targetBrandLcd || 'ALL').trim().toUpperCase();
+  const tokens = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (tokens.includes('NONE') || tokens.length === 0) return false;
+  if (includeAll && tokens.includes('ALL')) return true;
+  if (brand === 'XPAS') {
+    return tokens.some((t) => t.includes('XPAS') || t.includes('X-PAS') || t === 'XP');
+  }
+  return tokens.some((t) => t.includes('VIVAN') || t === 'VSA');
+}
+
+/**
+ * Extracts normalized string representation of any column value from an item
+ * (always using base prices for harga_box / harga_pcs so discount calculation stays deterministic)
+ */
+export function getItemColumnFilterValue(item: MasterLcdItem, colKey: string): string {
+  let raw: any;
+  if (colKey.startsWith('raw_data:')) {
+    const rawKey = colKey.slice('raw_data:'.length);
+    raw = item.raw_data?.[rawKey];
+  } else if (colKey === 'harga_box') {
+    raw = item.original_harga_box !== undefined ? item.original_harga_box : item.harga_box;
+  } else if (colKey === 'harga_pcs') {
+    raw = item.original_harga_pcs !== undefined ? item.original_harga_pcs : item.harga_pcs;
+  } else if (colKey === 'brand_') {
+    raw = item.brand_ || item.brand_lcd;
+  } else {
+    raw = (item as any)[colKey];
+  }
+
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return '(Kosong)';
+  }
+  return String(raw).trim();
+}
+
+/**
  * Checks if a Master LCD item matches the criteria of a discount rule
  */
 export function matchesDiscountRule(item: MasterLcdItem, rule: DiscountRule): boolean {
   if (!rule.isActive) return false;
 
+  const parseTargets = (val?: string): string[] => {
+    if (!val) return ['ALL'];
+    return val.split(',').map((s) => s.trim()).filter(Boolean);
+  };
+
   // 1. Check Brand LCD (VIVAN vs XPAS)
   if (rule.targetBrandLcd && rule.targetBrandLcd !== 'ALL') {
-    const itemBrand = String(item.brand_ || item.brand_lcd || '').trim().toUpperCase();
-    if (rule.targetBrandLcd.toUpperCase() === 'VIVAN' && !itemBrand.includes('VIVAN')) {
-      return false;
-    }
-    if (rule.targetBrandLcd.toUpperCase() === 'XPAS' && (!itemBrand.includes('XPAS') && !itemBrand.includes('X-PAS') && itemBrand !== 'XP')) {
-      return false;
+    const targets = parseTargets(rule.targetBrandLcd).map((t) => t.toUpperCase());
+    if (targets.includes('NONE') || targets.length === 0) return false;
+    if (!targets.includes('ALL')) {
+      const rawBrand = String(item.brand_ || item.brand_lcd || '').trim().toUpperCase();
+      const itemBrand = rawBrand === '' ? '(KOSONG)' : rawBrand;
+      const matchesAny = targets.some((t) => {
+        if (t === 'VIVAN') return itemBrand.includes('VIVAN') || itemBrand === 'VSA';
+        if (t === 'XPAS') return itemBrand.includes('XPAS') || itemBrand.includes('X-PAS') || itemBrand === 'XP';
+        return itemBrand === t;
+      });
+      if (!matchesAny) return false;
     }
   }
 
   // 2. Check Brand HP (IPHONE, SAMSUNG, REALME, etc.)
   if (rule.targetBrandHp && rule.targetBrandHp !== 'ALL') {
-    const itemHp = String(item.brand_hp || '').trim().toUpperCase();
-    if (itemHp !== rule.targetBrandHp.trim().toUpperCase()) {
-      return false;
+    const targets = parseTargets(rule.targetBrandHp).map((t) => t.toUpperCase());
+    if (targets.includes('NONE') || targets.length === 0) return false;
+    if (!targets.includes('ALL')) {
+      const rawHp = String(item.brand_hp || '').trim().toUpperCase();
+      const itemHp = rawHp === '' ? '(KOSONG)' : rawHp;
+      if (!targets.includes(itemHp)) {
+        return false;
+      }
     }
   }
 
-  // 3. Check Status LCD (upgrade vs nonupgrade must be exact match to avoid 'upgrade' matching 'nonupgrade')
+  // 3. Check Status LCD (exact match to avoid 'upgrade' matching 'nonupgrade')
   if (rule.targetStatusLcd && rule.targetStatusLcd !== 'ALL') {
-    const itemStatus = String(item.status_lcd || '').trim().toLowerCase();
-    const targetStatus = rule.targetStatusLcd.trim().toLowerCase();
-    if (itemStatus !== targetStatus) {
-      return false;
+    const targets = parseTargets(rule.targetStatusLcd).map((t) => t.toLowerCase());
+    if (targets.includes('none') || targets.length === 0) return false;
+    if (!targets.includes('all')) {
+      const rawStatus = String(item.status_lcd || '').trim().toLowerCase();
+      const itemStatus = rawStatus === '' ? '(kosong)' : rawStatus;
+      if (!targets.includes(itemStatus)) {
+        return false;
+      }
     }
   }
 
   // 4. Check OLED / Soft OLED (exact match to avoid 'oled' matching 'soft oled')
   if (rule.targetOled && rule.targetOled !== 'ALL') {
-    const itemOled = String(item.oled_soft_oled || '').trim().toLowerCase();
-    const targetOled = rule.targetOled.trim().toLowerCase();
-    if (itemOled !== targetOled) {
-      return false;
+    const targets = parseTargets(rule.targetOled).map((t) => t.toLowerCase());
+    if (targets.includes('none') || targets.length === 0) return false;
+    if (!targets.includes('all')) {
+      const rawOled = String(item.oled_soft_oled || '').trim().toLowerCase();
+      const itemOled = rawOled === '' ? '(kosong)' : rawOled;
+      if (!targets.includes(itemOled)) {
+        return false;
+      }
+    }
+  }
+
+  // 5. Check all extra column filters (both active and inactive headers)
+  if (rule.extraColumnFilters) {
+    for (const [colKey, selectedValues] of Object.entries(rule.extraColumnFilters)) {
+      if (!selectedValues) continue;
+      if (selectedValues.length === 0 || selectedValues.includes('NONE')) return false;
+      if (selectedValues.includes('ALL')) continue;
+
+      const normalizedTargets = selectedValues.map((v) => v.trim().toLowerCase());
+      const itemVal = getItemColumnFilterValue(item, colKey).toLowerCase();
+      if (!normalizedTargets.includes(itemVal)) {
+        return false;
+      }
     }
   }
 
@@ -54,7 +135,7 @@ export function calculateItemDiscount(item: MasterLcdItem, rules: DiscountRule[]
   const origPcs = item.original_harga_pcs !== undefined ? item.original_harga_pcs : (item.harga_pcs || 0);
   const origBox = item.original_harga_box !== undefined ? item.original_harga_box : (item.harga_box || 0);
 
-  const activeRules = rules.filter(r => r.isActive && r.discountValue > 0);
+  const activeRules = rules.filter((r) => r.isActive && r.discountValue > 0);
   if (activeRules.length === 0) {
     return {
       ...item,
@@ -68,7 +149,7 @@ export function calculateItemDiscount(item: MasterLcdItem, rules: DiscountRule[]
   }
 
   // Find all matching rules
-  const matchingRules = activeRules.filter(rule => matchesDiscountRule(item, rule));
+  const matchingRules = activeRules.filter((rule) => matchesDiscountRule(item, rule));
 
   if (matchingRules.length === 0) {
     return {
@@ -86,7 +167,13 @@ export function calculateItemDiscount(item: MasterLcdItem, rules: DiscountRule[]
   const appliedScopes = new Set<string>();
   const effectiveRules: DiscountRule[] = [];
   for (const rule of matchingRules) {
-    const scopeKey = `${rule.targetBrandLcd}_${rule.targetBrandHp}_${rule.targetStatusLcd}_${rule.targetOled}`;
+    const extraScope = rule.extraColumnFilters
+      ? Object.keys(rule.extraColumnFilters)
+          .sort()
+          .map((k) => `${k}=${(rule.extraColumnFilters![k] || []).join('|')}`)
+          .join(';')
+      : '';
+    const scopeKey = `${rule.targetBrandLcd}_${rule.targetBrandHp}_${rule.targetStatusLcd}_${rule.targetOled}_${extraScope}`;
     if (!appliedScopes.has(scopeKey)) {
       appliedScopes.add(scopeKey);
       effectiveRules.push(rule);
@@ -146,5 +233,5 @@ export function calculateItemDiscount(item: MasterLcdItem, rules: DiscountRule[]
  * Applies discount rules to an array of items
  */
 export function applyDiscountsToItems(items: MasterLcdItem[], rules: DiscountRule[]): MasterLcdItem[] {
-  return items.map(item => calculateItemDiscount(item, rules));
+  return items.map((item) => calculateItemDiscount(item, rules));
 }

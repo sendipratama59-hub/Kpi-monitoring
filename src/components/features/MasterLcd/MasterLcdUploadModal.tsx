@@ -1,8 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { Upload, X, FileSpreadsheet, CheckCircle, AlertCircle, Loader2, Sparkles, RefreshCw } from 'lucide-react';
+import { Upload, X, FileSpreadsheet, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
 import { supabase } from '../../../services/supabase';
-import { MasterLcdItem } from './types';
+import {
+  ColumnMappingRecord,
+  EMPTY_COLUMN_MAPPING,
+  MasterLcdTargetField,
+  autoDetectColumnMapping,
+  parseMasterLcdRows
+} from './uploadMappingUtils';
+import { MasterLcdUploadMappingPanel } from './MasterLcdUploadMappingPanel';
 
 interface MasterLcdUploadModalProps {
   isOpen: boolean;
@@ -16,20 +23,39 @@ export function MasterLcdUploadModal({
   onUploadSuccess
 }: MasterLcdUploadModalProps) {
   const [file, setFile] = useState<File | null>(null);
-  const [parsedData, setParsedData] = useState<MasterLcdItem[]>([]);
-  const [brandCounts, setBrandCounts] = useState<{ vivan: number; xpas: number; other: number }>({ vivan: 0, xpas: 0, other: 0 });
+  const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const [sheetNames, setSheetNames] = useState<string[]>([]);
+  const [selectedSheet, setSelectedSheet] = useState<string>('');
+  const [rawRows, setRawRows] = useState<Record<string, any>[]>([]);
+  const [availableColumns, setAvailableColumns] = useState<string[]>([]);
+
+  const [mappingMode, setMappingMode] = useState<'auto' | 'manual'>('auto');
+  const [columnMapping, setColumnMapping] = useState<ColumnMappingRecord>({ ...EMPTY_COLUMN_MAPPING });
+
   const [isProcessingFile, setIsProcessingFile] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadMode, setUploadMode] = useState<'replace' | 'append'>('replace');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const { items: parsedData, brandCounts } = useMemo(() => {
+    if (rawRows.length === 0) {
+      return { items: [], brandCounts: { vivan: 0, xpas: 0, other: 0 } };
+    }
+    return parseMasterLcdRows(rawRows, columnMapping);
+  }, [rawRows, columnMapping]);
+
   if (!isOpen) return null;
 
   const resetState = () => {
     setFile(null);
-    setParsedData([]);
-    setBrandCounts({ vivan: 0, xpas: 0, other: 0 });
+    setWorkbook(null);
+    setSheetNames([]);
+    setSelectedSheet('');
+    setRawRows([]);
+    setAvailableColumns([]);
+    setMappingMode('auto');
+    setColumnMapping({ ...EMPTY_COLUMN_MAPPING });
     setIsProcessingFile(false);
     setIsUploading(false);
     setUploadProgress(0);
@@ -42,16 +68,34 @@ export function MasterLcdUploadModal({
     onClose();
   };
 
-  const normalizeHeaderKey = (rawKey: string): string => {
-    return rawKey.trim().toLowerCase().replace(/\s+/g, '_');
-  };
+  const loadSheet = (wb: XLSX.WorkBook, sheetName: string) => {
+    const worksheet = wb.Sheets[sheetName];
+    if (!worksheet) {
+      throw new Error(`Sheet "${sheetName}" tidak ditemukan.`);
+    }
 
-  const parseNumber = (val: any): number => {
-    if (val === undefined || val === null || val === '') return 0;
-    if (typeof val === 'number') return isNaN(val) ? 0 : val;
-    const cleanStr = String(val).replace(/[^0-9.-]/g, '');
-    const num = parseFloat(cleanStr);
-    return isNaN(num) ? 0 : num;
+    const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+    if (!rows || rows.length === 0) {
+      setRawRows([]);
+      setAvailableColumns([]);
+      setColumnMapping({ ...EMPTY_COLUMN_MAPPING });
+      throw new Error(`Sheet "${sheetName}" kosong atau tidak memiliki data yang valid.`);
+    }
+
+    const colSet = new Set<string>();
+    rows.slice(0, 5).forEach((row) => {
+      Object.keys(row || {}).forEach((key) => {
+        if (key && key.trim().length > 0) {
+          colSet.add(key);
+        }
+      });
+    });
+    const cols = Array.from(colSet);
+
+    setRawRows(rows);
+    setAvailableColumns(cols);
+    const detected = autoDetectColumnMapping(cols);
+    setColumnMapping(detected);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -64,148 +108,54 @@ export function MasterLcdUploadModal({
 
     try {
       const buffer = await selectedFile.arrayBuffer();
-      const workbook = XLSX.read(buffer, { type: 'array' });
-      const firstSheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[firstSheetName];
-      const rawRows: Record<string, any>[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
-
-      if (!rawRows || rawRows.length === 0) {
-        throw new Error('File Excel kosong atau tidak memiliki data yang valid.');
+      const wb = XLSX.read(buffer, { type: 'array' });
+      if (!wb.SheetNames || wb.SheetNames.length === 0) {
+        throw new Error('File Excel tidak memiliki sheet yang dapat dibaca.');
       }
 
-      let vivan = 0;
-      let xpas = 0;
-      let other = 0;
-
-      const cleanText = (val: any) => {
-        if (val === null || val === undefined) return '';
-        return String(val)
-          .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-          .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-          .replace(/[【〔〈「『]/g, '[')
-          .replace(/[】〕〉」』]/g, ']')
-          .replace(/[“”„‟]/g, '"')
-          .replace(/[‘’‚‛]/g, "'")
-          .trim();
-      };
-
-      const items: MasterLcdItem[] = rawRows.map((row) => {
-        // Map keys flexibly
-        const normalizedRow: Record<string, any> = {};
-        for (const [k, v] of Object.entries(row)) {
-          normalizedRow[normalizeHeaderKey(k)] = v;
-        }
-
-        const kodeLcd = cleanText(
-          normalizedRow['kode_lcd'] || 
-          normalizedRow['kode'] || 
-          normalizedRow['item_code'] || 
-          ''
-        );
-
-        const namaLcd = cleanText(
-          normalizedRow['nama_lcd'] || 
-          normalizedRow['nama_barang'] || 
-          normalizedRow['nama'] || 
-          ''
-        );
-
-        const brandHp = cleanText(
-          normalizedRow['brand_hp'] || 
-          normalizedRow['merk_hp'] || 
-          normalizedRow['brandhp'] || 
-          ''
-        ).toUpperCase();
-
-        const modelLcd = cleanText(
-          normalizedRow['model_lcd'] || 
-          normalizedRow['model'] || 
-          ''
-        );
-
-        // Brand LCD (VIVAN vs XPAS)
-        // Explicitly check brand_lcd first, then brand_, brand, merk_lcd, etc.
-        let rawBrand = String(
-          normalizedRow['brand_lcd'] || 
-          normalizedRow['brand_'] || 
-          normalizedRow['brand'] || 
-          normalizedRow['brandlcd'] || 
-          normalizedRow['merk_lcd'] || 
-          normalizedRow['merk'] || 
-          normalizedRow['brand_barang'] || 
-          ''
-        ).trim();
-
-        // If not found, scan any key containing 'brand' or 'merk' (excluding brand_hp)
-        if (!rawBrand) {
-          for (const [k, v] of Object.entries(normalizedRow)) {
-            if ((k.includes('brand') || k.includes('merk')) && !k.includes('hp') && v) {
-              rawBrand = String(v).trim();
-              break;
-            }
-          }
-        }
-
-        let brand = rawBrand.toUpperCase();
-
-        // Standardize brand name
-        if (brand.includes('XPAS') || brand.includes('X-PAS') || brand === 'XP') {
-          brand = 'XPAS';
-        } else if (brand.includes('VIVAN') || brand === 'VSA') {
-          brand = 'VIVAN';
-        }
-
-        // Autodetect brand from nama_lcd or model_lcd if brand_lcd is still empty
-        if (!brand) {
-          const upperNama = (namaLcd + ' ' + modelLcd).toUpperCase();
-          if (upperNama.includes('XPAS') || upperNama.includes('X-PAS') || upperNama.includes('XP-') || upperNama.startsWith('XPAS')) {
-            brand = 'XPAS';
-          } else if (upperNama.includes('VIVAN') || upperNama.startsWith('VSA') || upperNama.startsWith('VIVAN')) {
-            brand = 'VIVAN';
-          } else {
-            brand = rawBrand || 'LAINNYA';
-          }
-        }
-
-        if (brand === 'VIVAN') vivan++;
-        else if (brand === 'XPAS') xpas++;
-        else other++;
-
-        return {
-          kode_lcd: kodeLcd,
-          brand_hp: brandHp,
-          status_lcd: String(normalizedRow['status_lcd'] || normalizedRow['status'] || '').trim(),
-          oled_soft_oled: String(normalizedRow['oled_soft_oled'] || normalizedRow['oled_soft_oled'] || normalizedRow['oled'] || '').trim(),
-          iphone_new: String(normalizedRow['iphone_new'] || '').trim(),
-          batrai_iphone: String(normalizedRow['batrai_iphone'] || '').trim(),
-          nama_lcd: namaLcd,
-          model_lcd: modelLcd,
-          packing: parseNumber(normalizedRow['packing']),
-          harga_box: parseNumber(normalizedRow['harga_box'] || normalizedRow['hargabox']),
-          harga_pcs: parseNumber(normalizedRow['harga_pcs'] || normalizedRow['hargapcs']),
-          stock: parseNumber(normalizedRow['stock'] || normalizedRow['stok']),
-          brand_: brand,
-          raw_data: row
-        };
-      }).filter(item => item.kode_lcd || item.nama_lcd);
-
-      if (items.length === 0) {
-        throw new Error('Tidak ditemukan baris data dengan Kode LCD atau Nama LCD yang valid.');
-      }
-
-      setParsedData(items);
-      setBrandCounts({ vivan, xpas, other });
+      const firstSheetName = wb.SheetNames[0];
+      setWorkbook(wb);
+      setSheetNames(wb.SheetNames);
+      setSelectedSheet(firstSheetName);
+      loadSheet(wb, firstSheetName);
     } catch (err: any) {
       console.error(err);
       setErrorMsg(err.message || 'Gagal memproses file Excel.');
-      setParsedData([]);
+      setWorkbook(null);
+      setSheetNames([]);
+      setRawRows([]);
+      setAvailableColumns([]);
     } finally {
       setIsProcessingFile(false);
     }
   };
 
+  const handleSheetChange = (sheetName: string) => {
+    setErrorMsg(null);
+    setSelectedSheet(sheetName);
+    if (!workbook) return;
+    try {
+      loadSheet(workbook, sheetName);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Gagal membaca sheet Excel.');
+    }
+  };
+
+  const handleColumnMappingChange = (field: MasterLcdTargetField, colName: string) => {
+    setErrorMsg(null);
+    setColumnMapping((prev) => ({ ...prev, [field]: colName }));
+  };
+
+  const handleResetAutoMapping = () => {
+    setErrorMsg(null);
+    setColumnMapping(autoDetectColumnMapping(availableColumns));
+  };
+
   const handleUploadToDatabase = async () => {
-    if (parsedData.length === 0) return;
+    if (parsedData.length === 0) {
+      setErrorMsg('Tidak ditemukan baris data dengan Kode LCD atau Nama LCD yang valid. Periksa Mapping Header Manual jika header berbeda.');
+      return;
+    }
 
     setIsUploading(true);
     setUploadProgress(0);
@@ -229,7 +179,7 @@ export function MasterLcdUploadModal({
       let inserted = 0;
 
       for (let i = 0; i < total; i += CHUNK_SIZE) {
-        const chunk = parsedData.slice(i, i + CHUNK_SIZE).map(item => ({
+        const chunk = parsedData.slice(i, i + CHUNK_SIZE).map((item) => ({
           kode_lcd: item.kode_lcd,
           brand_hp: item.brand_hp,
           status_lcd: item.status_lcd || null,
@@ -248,9 +198,7 @@ export function MasterLcdUploadModal({
           updated_at: new Date().toISOString()
         }));
 
-        const { error: insertErr } = await supabase
-          .from('master_lcd')
-          .insert(chunk);
+        const { error: insertErr } = await supabase.from('master_lcd').insert(chunk);
 
         if (insertErr) {
           throw new Error(`Gagal menyimpan batch data: ${insertErr.message}`);
@@ -260,7 +208,6 @@ export function MasterLcdUploadModal({
         setUploadProgress(Math.min(100, Math.round((inserted / total) * 100)));
       }
 
-      // Success!
       onUploadSuccess();
       handleClose();
     } catch (err: any) {
@@ -273,7 +220,7 @@ export function MasterLcdUploadModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -283,7 +230,7 @@ export function MasterLcdUploadModal({
             <div>
               <h3 className="text-base font-bold text-slate-800">Upload Master LCD</h3>
               <p className="text-xs text-slate-500">
-                Unggah file master pricelist LCD untuk memisahkan VIVAN & XPAS
+                Unggah file master pricelist LCD dengan mapping header otomatis atau manual
               </p>
             </div>
           </div>
@@ -306,7 +253,7 @@ export function MasterLcdUploadModal({
           )}
 
           {/* Dropzone */}
-          <div className="border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl p-6 text-center transition-colors bg-slate-50/50">
+          <div className="border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl p-5 text-center transition-colors bg-slate-50/50">
             <input
               type="file"
               id="master-lcd-file-input"
@@ -319,16 +266,16 @@ export function MasterLcdUploadModal({
               htmlFor="master-lcd-file-input"
               className="cursor-pointer flex flex-col items-center justify-center gap-2"
             >
-              <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                <FileSpreadsheet className="w-6 h-6" />
+              <div className="w-11 h-11 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <FileSpreadsheet className="w-5 h-5" />
               </div>
               <div className="text-sm font-bold text-slate-800">
                 {file ? file.name : 'Pilih atau Tarik File Excel Master LCD'}
               </div>
-              <p className="text-xs text-slate-500 max-w-sm">
-                Mendukung format .xlsx, .xls sesuai header (kode_lcd, brand_hp, nama_lcd, model_lcd, harga, stock, brand_)
+              <p className="text-xs text-slate-500 max-w-md">
+                Mendukung format .xlsx, .xls, .csv dengan deteksi header otomatis maupun mapping kolom manual
               </p>
-              <span className="mt-2 inline-flex items-center px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-2xs">
+              <span className="mt-1 inline-flex items-center px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-2xs">
                 {file ? 'Ganti File' : 'Browse File'}
               </span>
             </label>
@@ -337,7 +284,34 @@ export function MasterLcdUploadModal({
           {isProcessingFile && (
             <div className="flex items-center justify-center gap-2 py-4 text-xs font-semibold text-slate-600">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-              Menganalisis & memvalidasi struktur Excel...
+              Menganalisis &amp; memvalidasi struktur Excel...
+            </div>
+          )}
+
+          {/* Header Mapping Panel (Auto / Manual) */}
+          {rawRows.length > 0 && !isProcessingFile && (
+            <MasterLcdUploadMappingPanel
+              sheetNames={sheetNames}
+              selectedSheet={selectedSheet}
+              onSheetChange={handleSheetChange}
+              availableColumns={availableColumns}
+              mappingMode={mappingMode}
+              onMappingModeChange={setMappingMode}
+              columnMapping={columnMapping}
+              onColumnMappingChange={handleColumnMappingChange}
+              onResetAutoMapping={handleResetAutoMapping}
+              previewItems={parsedData}
+            />
+          )}
+
+          {/* Warning if rawRows exist but parsedData is empty due to unmapped kode_lcd / nama_lcd */}
+          {rawRows.length > 0 && parsedData.length === 0 && !isProcessingFile && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                Belum ada baris valid yang terbaca. Pastikan minimal kolom <strong>Kode LCD</strong> atau{' '}
+                <strong>Nama LCD</strong> dipetakan pada mode <strong>Mapping Manual</strong>.
+              </div>
             </div>
           )}
 
@@ -347,7 +321,7 @@ export function MasterLcdUploadModal({
               <div className="flex items-center justify-between text-xs font-bold text-slate-700">
                 <span className="flex items-center gap-1.5">
                   <CheckCircle className="w-4 h-4 text-emerald-500" />
-                  Data Berhasil Dibaca
+                  Data Siap Disimpan
                 </span>
                 <span className="bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full">
                   Total: {parsedData.length.toLocaleString()} Baris
@@ -385,9 +359,13 @@ export function MasterLcdUploadModal({
                   Mode Penyimpanan Database:
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <label className={`flex items-center gap-2 p-2 border rounded-lg cursor-pointer transition-all ${
-                    uploadMode === 'replace' ? 'bg-indigo-50 border-indigo-300 font-semibold text-indigo-900' : 'bg-white border-slate-200 text-slate-600'
-                  }`}>
+                  <label
+                    className={`flex items-center gap-2 p-2 border rounded-lg cursor-pointer transition-all ${
+                      uploadMode === 'replace'
+                        ? 'bg-indigo-50 border-indigo-300 font-semibold text-indigo-900'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
                     <input
                       type="radio"
                       name="uploadMode"
@@ -397,9 +375,13 @@ export function MasterLcdUploadModal({
                     />
                     <span>Ganti Semua Data (Replace)</span>
                   </label>
-                  <label className={`flex items-center gap-2 p-2 border rounded-lg cursor-pointer transition-all ${
-                    uploadMode === 'append' ? 'bg-indigo-50 border-indigo-300 font-semibold text-indigo-900' : 'bg-white border-slate-200 text-slate-600'
-                  }`}>
+                  <label
+                    className={`flex items-center gap-2 p-2 border rounded-lg cursor-pointer transition-all ${
+                      uploadMode === 'append'
+                        ? 'bg-indigo-50 border-indigo-300 font-semibold text-indigo-900'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
                     <input
                       type="radio"
                       name="uploadMode"

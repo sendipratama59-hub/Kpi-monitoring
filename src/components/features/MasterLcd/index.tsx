@@ -643,6 +643,7 @@ export function MasterLcdView() {
           rules={discountRules}
           onSaveRules={handleSaveDiscountRules}
           items={items}
+          visibleKeys={visibleKeys}
         />
       )}
 

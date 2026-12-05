@@ -11,12 +11,13 @@ import {
   Palette, 
   Type,
   Package,
-  Bookmark
+  Bookmark,
+  AlertCircle
 } from 'lucide-react';
 import { MasterLcdItem, ColumnDefinition, DEFAULT_COLUMNS, DiscountRule } from './types';
 import { createStyledWorksheet, ExportSortConfig } from './styledExcelGenerator';
 import { ExportDiscountSelector } from './ExportDiscountSelector';
-import { applyDiscountsToItems } from './discountUtils';
+import { applyDiscountsToItems, ruleTargetsBrand } from './discountUtils';
 import { MasterLcdTemplate, fetchTemplates } from './templateService';
 
 interface MasterLcdExportModalProps {
@@ -61,8 +62,8 @@ export function MasterLcdExportModal({
   const effectiveRules = activeTemplateRules || discountRules;
 
   // Discount Selection for XPAS & VIVAN sheets
-  const xpasRules = effectiveRules.filter(r => r.targetBrandLcd === 'XPAS' || r.targetBrandLcd === 'ALL');
-  const vivanRules = effectiveRules.filter(r => r.targetBrandLcd === 'VIVAN' || r.targetBrandLcd === 'ALL');
+  const xpasRules = effectiveRules.filter(r => ruleTargetsBrand(r, 'XPAS', true));
+  const vivanRules = effectiveRules.filter(r => ruleTargetsBrand(r, 'VIVAN', true));
 
   const [xpasDiscountChoice, setXpasDiscountChoice] = useState<string>(() => {
     if (xpasRules.length > 1) return 'ALL_TIERS';
@@ -77,6 +78,7 @@ export function MasterLcdExportModal({
     return `Pricelist_LCD_VIVAN_XPAS_${today}.xlsx`;
   });
   const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Option to include stock in Excel export
   const [includeStock, setIncludeStock] = useState<boolean>(() => visibleKeys.includes('stock'));
@@ -169,8 +171,9 @@ export function MasterLcdExportModal({
   };
 
   const handleExport = () => {
+    setExportError(null);
     if (!includeVivan && !includeXpas && !includeAll) {
-      alert('Pilih minimal satu sheet untuk diekspor.');
+      setExportError('Pilih minimal satu sheet untuk diekspor.');
       return;
     }
 
@@ -185,8 +188,8 @@ export function MasterLcdExportModal({
         if (vivanDiscountChoice === 'NONE') {
           vivanExportList = toBasePrices(vivanItems);
         } else if (vivanDiscountChoice === 'ACTIVE_RULES') {
-          const activeVivanRules = effectiveRules.filter(r => 
-            (r.targetBrandLcd === 'VIVAN' || r.targetBrandLcd === 'ALL') && r.isActive
+          const activeVivanRules = effectiveRules.filter(r =>
+            ruleTargetsBrand(r, 'VIVAN', true) && r.isActive
           );
           vivanExportList = applyDiscountsToItems(toBasePrices(vivanItems), activeVivanRules);
         }
@@ -235,8 +238,8 @@ export function MasterLcdExportModal({
             xpasExportList = toBasePrices(xpasItems);
           } else {
             // CURRENT or fallback
-            const activeXpasRules = discountRules.filter(r => 
-              (r.targetBrandLcd === 'XPAS' || r.targetBrandLcd === 'ALL') && r.isActive
+            const activeXpasRules = effectiveRules.filter(r =>
+              ruleTargetsBrand(r, 'XPAS', true) && r.isActive
             );
             xpasExportList = applyDiscountsToItems(toBasePrices(xpasItems), activeXpasRules);
           }
@@ -257,10 +260,13 @@ export function MasterLcdExportModal({
       // 3. Sheet SEMUA DATA
       if (includeAll || (vivanItems.length === 0 && xpasItems.length === 0)) {
         const title = customSheetTitle.trim() || 'SEMUA PRODUK LCD';
+        const allSheetItems = activeTemplateRules
+          ? applyDiscountsToItems(toBasePrices(sourceItems), activeTemplateRules.filter(r => r.isActive))
+          : sourceItems;
         const allSheet = createStyledWorksheet({
           title,
           sheetName: 'SEMUA DATA',
-          items: sourceItems,
+          items: allSheetItems,
           activeColumns,
           sortConfig,
           useGoldenStyle
@@ -275,7 +281,7 @@ export function MasterLcdExportModal({
       onClose();
     } catch (err: any) {
       console.error(err);
-      alert(`Gagal mengekspor file: ${err.message}`);
+      setExportError(`Gagal mengekspor file: ${err.message}`);
     } finally {
       setIsExporting(false);
     }
@@ -309,6 +315,17 @@ export function MasterLcdExportModal({
 
         {/* Content */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
+          {exportError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{exportError}</span>
+              </div>
+              <button type="button" onClick={() => setExportError(null)} className="text-rose-400 hover:text-rose-700">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* Quick Preset Template Loader */}
           {savedTemplates.length > 0 && (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
@@ -569,7 +586,7 @@ export function MasterLcdExportModal({
 
           {/* Discount Selection Section (Multi-tier discount selection like XPAS 22% vs 18%) */}
           <ExportDiscountSelector
-            discountRules={discountRules}
+            discountRules={effectiveRules}
             xpasDiscountChoice={xpasDiscountChoice}
             setXpasDiscountChoice={setXpasDiscountChoice}
             vivanDiscountChoice={vivanDiscountChoice}

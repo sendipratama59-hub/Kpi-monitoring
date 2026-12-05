@@ -1,18 +1,26 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { MasterLcdItem, DiscountRule, DiscountType } from './types';
 import { matchesDiscountRule } from './discountUtils';
-import { DiscountMultiSelectDropdown } from './DiscountMultiSelectDropdown';
-import { 
-  Percent, 
-  Plus, 
-  Trash2, 
-  X, 
-  CheckCircle, 
-  RotateCcw, 
-  Sparkles, 
-  Tag, 
-  Sliders, 
-  Info
+import { DiscountRuleCriteriaGrid } from './DiscountRuleCriteriaGrid';
+import {
+  PrimaryFilterField,
+  buildRuleFromSelections,
+  formatMultiTag,
+  getDiscountColumnLabel,
+  hasEmptyFilterSelection,
+  isGlobalAllRule
+} from './discountColumnHelpers';
+import {
+  Percent,
+  Plus,
+  Trash2,
+  X,
+  CheckCircle,
+  RotateCcw,
+  Sparkles,
+  Sliders,
+  Info,
+  AlertCircle
 } from 'lucide-react';
 
 interface MasterLcdDiscountModalProps {
@@ -21,109 +29,117 @@ interface MasterLcdDiscountModalProps {
   rules: DiscountRule[];
   onSaveRules: (rules: DiscountRule[]) => void;
   items: MasterLcdItem[];
+  visibleKeys?: string[];
 }
+
+const DEFAULT_PRIMARY_VALUES: Record<PrimaryFilterField, string[]> = {
+  brandHp: ['ALL'],
+  statusLcd: ['ALL'],
+  oled: ['ALL'],
+  brandLcd: ['ALL']
+};
 
 export function MasterLcdDiscountModal({
   isOpen,
   onClose,
   rules,
   onSaveRules,
-  items
+  items,
+  visibleKeys
 }: MasterLcdDiscountModalProps) {
   const [localRules, setLocalRules] = useState<DiscountRule[]>(rules);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  // Form State for new rule (multi-select)
-  const [targetBrandLcdValues, setTargetBrandLcdValues] = useState<string[]>(['ALL']);
-  const [targetBrandHpValues, setTargetBrandHpValues] = useState<string[]>(['ALL']);
-  const [targetStatusLcdValues, setTargetStatusLcdValues] = useState<string[]>(['ALL']);
-  const [targetOledValues, setTargetOledValues] = useState<string[]>(['ALL']);
+  useEffect(() => {
+    if (isOpen) {
+      setLocalRules(rules);
+      setFormError(null);
+    }
+  }, [isOpen, rules]);
+
+  // Form State for new rule (all active + inactive column headers)
+  const [primaryValues, setPrimaryValues] = useState<Record<PrimaryFilterField, string[]>>(DEFAULT_PRIMARY_VALUES);
+  const [extraValues, setExtraValues] = useState<Record<string, string[]>>({});
   const [discountType, setDiscountType] = useState<DiscountType>('percentage');
   const [discountValue, setDiscountValue] = useState<number>(5);
 
   // Quick global discount state
   const [quickGlobalPercent, setQuickGlobalPercent] = useState<string>('');
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
 
-  // Extract unique values from data (must be called unconditionally before any early return)
-  const uniqueBrandHp = useMemo(() => {
-    const set = new Set<string>();
-    items.forEach(i => { if (i.brand_hp) set.add(i.brand_hp.toUpperCase()); });
-    return Array.from(set).sort();
-  }, [items]);
+  const handlePrimaryChange = (field: PrimaryFilterField, vals: string[]) => {
+    setPrimaryValues((prev) => ({ ...prev, [field]: vals }));
+  };
 
-  const uniqueStatusLcd = useMemo(() => {
-    const set = new Set<string>();
-    items.forEach(i => { if (i.status_lcd) set.add(i.status_lcd.trim()); });
-    return Array.from(set).filter(Boolean).sort();
-  }, [items]);
+  const handleExtraChange = (colKey: string, vals: string[]) => {
+    setExtraValues((prev) => {
+      if (vals.includes('ALL')) {
+        const next = { ...prev };
+        delete next[colKey];
+        return next;
+      }
+      return { ...prev, [colKey]: vals };
+    });
+  };
 
-  const uniqueOled = useMemo(() => {
-    const set = new Set<string>();
-    items.forEach(i => { if (i.oled_soft_oled) set.add(i.oled_soft_oled.trim()); });
-    return Array.from(set).filter(Boolean).sort();
-  }, [items]);
-
-  // Joined string representations
-  const targetBrandHpStr = useMemo(() => {
-    return targetBrandHpValues.includes('ALL') || targetBrandHpValues.length === 0 ? 'ALL' : targetBrandHpValues.join(',');
-  }, [targetBrandHpValues]);
-
-  const targetStatusLcdStr = useMemo(() => {
-    return targetStatusLcdValues.includes('ALL') || targetStatusLcdValues.length === 0 ? 'ALL' : targetStatusLcdValues.join(',');
-  }, [targetStatusLcdValues]);
-
-  const targetOledStr = useMemo(() => {
-    return targetOledValues.includes('ALL') || targetOledValues.length === 0 ? 'ALL' : targetOledValues.join(',');
-  }, [targetOledValues]);
-
-  const targetBrandLcdStr = useMemo(() => {
-    return targetBrandLcdValues.includes('ALL') || targetBrandLcdValues.length === 0 ? 'ALL' : targetBrandLcdValues.join(',');
-  }, [targetBrandLcdValues]);
+  const handleResetCriteria = () => {
+    setPrimaryValues(DEFAULT_PRIMARY_VALUES);
+    setExtraValues({});
+  };
 
   // Preview how many items match the current form before adding
   const previewMatchCount = useMemo(() => {
-    const mockRule: DiscountRule = {
+    const mockRule = buildRuleFromSelections({
       id: 'preview',
-      targetBrandLcd: targetBrandLcdStr,
-      targetBrandHp: targetBrandHpStr,
-      targetStatusLcd: targetStatusLcdStr,
-      targetOled: targetOledStr,
+      primaryValues,
+      extraValues,
       discountType,
       discountValue: Number(discountValue) || 0,
       isActive: true
-    };
-    return items.filter(item => matchesDiscountRule(item, mockRule)).length;
-  }, [items, targetBrandLcdStr, targetBrandHpStr, targetStatusLcdStr, targetOledStr, discountType, discountValue]);
+    });
+    return items.filter((item) => matchesDiscountRule(item, mockRule)).length;
+  }, [items, primaryValues, extraValues, discountType, discountValue]);
 
   if (!isOpen) return null;
 
   const handleAddRule = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!discountValue || discountValue <= 0) {
-      alert('Masukkan nilai diskon yang valid.');
+    setFormError(null);
+
+    if (hasEmptyFilterSelection(primaryValues, extraValues)) {
+      setFormError('Pilih minimal 1 item pada setiap header kolom yang dipilih (jangan biarkan 0 terpilih).');
       return;
     }
 
-    const newRule: DiscountRule = {
+    const numVal = Number(discountValue);
+    if (!numVal || numVal <= 0) {
+      setFormError('Masukkan nilai diskon lebih besar dari 0.');
+      return;
+    }
+
+    if (discountType === 'percentage' && numVal > 100) {
+      setFormError('Persentase diskon tidak boleh lebih dari 100%.');
+      return;
+    }
+
+    const newRule = buildRuleFromSelections({
       id: `rule_${Date.now()}`,
-      targetBrandLcd: targetBrandLcdStr,
-      targetBrandHp: targetBrandHpStr,
-      targetStatusLcd: targetStatusLcdStr,
-      targetOled: targetOledStr,
+      primaryValues,
+      extraValues,
       discountType,
-      discountValue: Number(discountValue),
+      discountValue: numVal,
       isActive: true
-    };
+    });
 
-    setLocalRules(prev => [newRule, ...prev]);
-
-    // Reset value input to default 5
+    setLocalRules((prev) => [newRule, ...prev]);
     setDiscountValue(5);
   };
 
   const handleApplyQuickGlobal = () => {
+    setFormError(null);
     const val = parseFloat(quickGlobalPercent);
-    if (isNaN(val) || val <= 0) {
-      alert('Masukkan persentase diskon yang valid.');
+    if (isNaN(val) || val <= 0 || val > 100) {
+      setFormError('Masukkan persentase diskon global antara 0.1% hingga 100%.');
       return;
     }
 
@@ -139,16 +155,16 @@ export function MasterLcdDiscountModal({
       isActive: true
     };
 
-    setLocalRules(prev => [globalRule, ...prev]);
+    setLocalRules((prev) => [globalRule, ...prev]);
     setQuickGlobalPercent('');
   };
 
   const handleToggleRule = (id: string) => {
-    setLocalRules(prev => prev.map(r => r.id === id ? { ...r, isActive: !r.isActive } : r));
+    setLocalRules((prev) => prev.map((r) => (r.id === id ? { ...r, isActive: !r.isActive } : r)));
   };
 
   const handleDeleteRule = (id: string) => {
-    setLocalRules(prev => prev.filter(r => r.id !== id));
+    setLocalRules((prev) => prev.filter((r) => r.id !== id));
   };
 
   const handleSaveAndClose = () => {
@@ -156,17 +172,19 @@ export function MasterLcdDiscountModal({
     onClose();
   };
 
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
-
   const handleConfirmResetAll = () => {
     setLocalRules([]);
     onSaveRules([]);
     setShowResetConfirm(false);
   };
 
+  const xpasRulesCount = localRules.filter((r) =>
+    r.targetBrandLcd.split(',').map((s) => s.trim().toUpperCase()).includes('XPAS')
+  ).length;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -174,9 +192,9 @@ export function MasterLcdDiscountModal({
               <Percent className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-800">Atur Diskon & Harga Otomatis</h3>
+              <h3 className="text-base font-bold text-slate-800">Atur Diskon &amp; Harga Otomatis</h3>
               <p className="text-xs text-slate-500">
-                Harga box & pcs akan otomatis menyesuaikan berdasarkan kriteria yang dipilih
+                Pilih kriteria dari seluruh header kolom (aktif maupun tidak aktif) untuk mengatur diskon custom
               </p>
             </div>
           </div>
@@ -190,6 +208,22 @@ export function MasterLcdDiscountModal({
 
         {/* Content */}
         <div className="p-5 overflow-y-auto space-y-5 flex-1">
+          {formError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{formError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormError(null)}
+                className="p-0.5 text-rose-400 hover:text-rose-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Quick Global Preset */}
           <div className="bg-gradient-to-r from-rose-50 to-orange-50 border border-rose-200 rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -203,8 +237,9 @@ export function MasterLcdDiscountModal({
               <div className="relative w-28">
                 <input
                   type="number"
-                  min="1"
-                  max="99"
+                  min="0.1"
+                  max="100"
+                  step="any"
                   placeholder="Contoh: 5"
                   value={quickGlobalPercent}
                   onChange={(e) => setQuickGlobalPercent(e.target.value)}
@@ -230,52 +265,27 @@ export function MasterLcdDiscountModal({
                 Tambah Aturan Diskon Khusus:
               </span>
               <span className="text-[11px] text-slate-500 font-medium">
-                Target: <strong className="text-indigo-600">{previewMatchCount.toLocaleString()}</strong> item
+                Target:{' '}
+                <strong className={previewMatchCount === 0 ? 'text-rose-600' : 'text-indigo-600'}>
+                  {previewMatchCount.toLocaleString()}
+                </strong>{' '}
+                item
               </span>
             </div>
 
-            {/* Criteria Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {/* Brand HP */}
-              <DiscountMultiSelectDropdown
-                label="Brand HP:"
-                allOptionLabel="Semua Brand HP"
-                options={uniqueBrandHp}
-                selectedValues={targetBrandHpValues}
-                onChange={setTargetBrandHpValues}
-              />
+            {/* All Active & Inactive Column Headers */}
+            <DiscountRuleCriteriaGrid
+              items={items}
+              visibleKeys={visibleKeys}
+              primaryValues={primaryValues}
+              onPrimaryChange={handlePrimaryChange}
+              extraValues={extraValues}
+              onExtraChange={handleExtraChange}
+              onResetAll={handleResetCriteria}
+            />
 
-              {/* Status LCD */}
-              <DiscountMultiSelectDropdown
-                label="Status LCD:"
-                allOptionLabel="Semua Status"
-                options={uniqueStatusLcd}
-                selectedValues={targetStatusLcdValues}
-                onChange={setTargetStatusLcdValues}
-              />
-
-              {/* OLED / Soft OLED */}
-              <DiscountMultiSelectDropdown
-                label="OLED / Soft OLED:"
-                allOptionLabel="Semua Jenis"
-                options={uniqueOled}
-                selectedValues={targetOledValues}
-                onChange={setTargetOledValues}
-              />
-            </div>
-
-            {/* Brand LCD & Discount Input */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-              {/* Brand LCD Target */}
-              <DiscountMultiSelectDropdown
-                label="Brand LCD:"
-                allOptionLabel="Semua (VIVAN & XPAS)"
-                options={['VIVAN', 'XPAS']}
-                selectedValues={targetBrandLcdValues}
-                onChange={setTargetBrandLcdValues}
-              />
-
-              {/* Discount Type */}
+            {/* Discount Type & Value */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-200">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   Tipe Diskon:
@@ -291,7 +301,6 @@ export function MasterLcdDiscountModal({
                 </select>
               </div>
 
-              {/* Discount Value */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   Nilai Diskon:
@@ -299,15 +308,16 @@ export function MasterLcdDiscountModal({
                 <div className="flex gap-1.5">
                   <input
                     type="number"
-                    min="1"
+                    min="0.1"
+                    step="any"
                     required
                     value={discountValue}
-                    onChange={(e) => setDiscountValue(Number(e.target.value))}
+                    onChange={(e) => setDiscountValue(parseFloat(e.target.value) || 0)}
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 font-bold"
                   />
                   <button
                     type="submit"
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-2xs flex items-center gap-1 shrink-0 transition-colors"
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-2xs flex items-center gap-1 shrink-0 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Tambah
@@ -321,7 +331,7 @@ export function MasterLcdDiscountModal({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-800">
-                Daftar Aturan Diskon Aktif ({localRules.length}):
+                Daftar Aturan Diskon ({localRules.length}):
               </span>
               {localRules.length > 0 && (
                 showResetConfirm ? (
@@ -355,13 +365,13 @@ export function MasterLcdDiscountModal({
             </div>
 
             {/* Note for multi-tier discounts */}
-            {localRules.filter(r => r.targetBrandLcd === 'XPAS').length > 1 && (
+            {xpasRulesCount > 1 && (
               <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-800 flex items-start gap-2">
                 <Info className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-bold">Pemberitahuan Multi-Tier Diskon XPAS:</span>
                   <p className="mt-0.5 text-emerald-700">
-                    Tersedia {localRules.filter(r => r.targetBrandLcd === 'XPAS').length} variasi diskon XPAS. Pada menu <strong>Ekspor Excel</strong>, Anda bisa memilih diskon mana yang ingin digunakan, atau otomatis mengekspor kedua tier menjadi sheet terpisah (&quot;XPAS (22%)&quot; &amp; &quot;XPAS (18%)&quot;).
+                    Tersedia {xpasRulesCount} variasi diskon XPAS. Pada menu <strong>Ekspor Excel</strong>, Anda bisa memilih diskon mana yang ingin digunakan, atau otomatis mengekspor kedua tier menjadi sheet terpisah.
                   </p>
                 </div>
               </div>
@@ -374,7 +384,11 @@ export function MasterLcdDiscountModal({
             ) : (
               <div className="space-y-2 max-h-60 overflow-y-auto">
                 {localRules.map((rule) => {
-                  const matchCount = items.filter(item => matchesDiscountRule(item, rule)).length;
+                  const matchCount = items.filter((item) => matchesDiscountRule(item, { ...rule, isActive: true })).length;
+                  const extraEntries = Object.entries(rule.extraColumnFilters || {}).filter(
+                    ([, vals]) => vals && !vals.includes('ALL')
+                  );
+
                   return (
                     <div
                       key={rule.id}
@@ -382,46 +396,52 @@ export function MasterLcdDiscountModal({
                         rule.isActive ? 'bg-white border-slate-200 shadow-2xs' : 'bg-slate-50 border-slate-200 opacity-60'
                       }`}
                     >
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {/* Discount Badge */}
                           <span className="px-2 py-0.5 bg-rose-100 text-rose-700 font-black text-xs rounded-md">
-                            {rule.discountType === 'percentage' 
-                              ? `Diskon ${rule.discountValue}%` 
-                              : rule.discountType === 'nominal_pcs' 
-                              ? `-Rp ${rule.discountValue.toLocaleString()}/pcs` 
+                            {rule.discountType === 'percentage'
+                              ? `Diskon ${rule.discountValue}%`
+                              : rule.discountType === 'nominal_pcs'
+                              ? `-Rp ${rule.discountValue.toLocaleString()}/pcs`
                               : `-Rp ${rule.discountValue.toLocaleString()}/box`}
                           </span>
 
-                          {/* Brand LCD Tag */}
                           {rule.targetBrandLcd !== 'ALL' && (
-                            <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 text-[11px] font-bold rounded">
-                              Brand: {rule.targetBrandLcd}
+                            <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 text-[11px] font-bold rounded" title={rule.targetBrandLcd}>
+                              Brand: {formatMultiTag(rule.targetBrandLcd)}
                             </span>
                           )}
 
-                          {/* Target Brand HP Tag */}
                           {rule.targetBrandHp !== 'ALL' && (
-                            <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[11px] font-semibold rounded">
-                              HP: {rule.targetBrandHp}
+                            <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[11px] font-semibold rounded" title={rule.targetBrandHp}>
+                              HP: {formatMultiTag(rule.targetBrandHp)}
                             </span>
                           )}
 
-                          {/* Target Status Tag */}
                           {rule.targetStatusLcd !== 'ALL' && (
-                            <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[11px] font-semibold rounded">
-                              Status: {rule.targetStatusLcd}
+                            <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[11px] font-semibold rounded" title={rule.targetStatusLcd}>
+                              Status: {formatMultiTag(rule.targetStatusLcd)}
                             </span>
                           )}
 
-                          {/* Target OLED Tag */}
                           {rule.targetOled !== 'ALL' && (
-                            <span className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[11px] font-semibold rounded">
-                              OLED: {rule.targetOled}
+                            <span className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[11px] font-semibold rounded" title={rule.targetOled}>
+                              OLED: {formatMultiTag(rule.targetOled)}
                             </span>
                           )}
 
-                          {rule.targetBrandHp === 'ALL' && rule.targetStatusLcd === 'ALL' && rule.targetOled === 'ALL' && rule.targetBrandLcd === 'ALL' && (
+                          {extraEntries.map(([colKey, vals]) => (
+                            <span
+                              key={colKey}
+                              className="px-2 py-0.5 bg-sky-50 text-sky-700 text-[11px] font-semibold rounded border border-sky-100"
+                              title={vals.join(', ')}
+                            >
+                              {getDiscountColumnLabel(colKey)}: {formatMultiTag(vals)}
+                            </span>
+                          ))}
+
+                          {isGlobalAllRule(rule) && (
                             <span className="px-2 py-0.5 bg-amber-50 text-amber-700 text-[11px] font-bold rounded">
                               Semua Item LCD
                             </span>
@@ -430,6 +450,7 @@ export function MasterLcdDiscountModal({
 
                         <div className="text-[11px] text-slate-400">
                           Berlaku untuk <strong>{matchCount.toLocaleString()}</strong> item produk
+                          {!rule.isActive && ' (Nonaktif)'}
                         </div>
                       </div>
 
@@ -476,7 +497,7 @@ export function MasterLcdDiscountModal({
             className="flex items-center gap-2 px-5 py-2 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700 shadow-md transition-all"
           >
             <CheckCircle className="w-4 h-4" />
-            <span>Terapkan ({localRules.filter(r => r.isActive).length} Aturan Aktif)</span>
+            <span>Terapkan ({localRules.filter((r) => r.isActive).length} Aturan Aktif)</span>
           </button>
         </div>
       </div>

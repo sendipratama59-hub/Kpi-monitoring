@@ -712,6 +712,7 @@ export function MasterLcdTemplateModal({
                         onChangeColumnFilters={setFilterColFilters}
                         availableBrandsHp={availableBrandsHp}
                         items={effectiveItems}
+                        visibleKeys={activeVisibleKeys}
                       />
                     </div>
                   )}
@@ -807,6 +808,8 @@ export function MasterLcdTemplateModal({
                         discountRules={activeDiscountRules}
                         onChangeDiscountRules={setActiveDiscountRules}
                         availableBrandsHp={availableBrandsHp}
+                        items={items}
+                        visibleKeys={activeVisibleKeys}
                       />
                     </div>
                   )}
